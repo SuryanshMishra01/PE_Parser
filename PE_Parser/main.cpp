@@ -1,8 +1,11 @@
-#include<iostream>
+﻿#include<iostream>
 #include<fstream>
 #include<Windows.h>
 #include<vector>
 #include<string>
+#include <windows.h>
+#include <shobjidl.h>
+
 
 
 using namespace std;
@@ -16,7 +19,7 @@ void static openPEFile(vector<char>& vecPE, const char* filePath) {
 	}
 	cout << "File opened successfully !!"<<endl;
 	ifile.seekg(0, ios::end);
-	int size = ifile.tellg();
+	size_t size = ifile.tellg();
 	vecPE.resize(size);
 	ifile.seekg(ios::beg);
 	ifile.read(vecPE.data(), size);
@@ -27,7 +30,7 @@ void static openPEFile(vector<char>& vecPE, const char* filePath) {
 
 
 
-static IMAGE_SECTION_HEADER* findSectionAddress(vector<char>& vecPE, DWORD RVA,int peOffset, IMAGE_NT_HEADERS* imgNTHdr){
+static IMAGE_SECTION_HEADER* findSectionHeaderByRVA(vector<char>& vecPE, DWORD RVA,int peOffset, IMAGE_NT_HEADERS* imgNTHdr){
 	int NTHdrOffset = 4 + 20 + imgNTHdr->FileHeader.SizeOfOptionalHeader;
 
 	int sectionsHdrOffset = peOffset + NTHdrOffset;
@@ -47,9 +50,10 @@ static IMAGE_SECTION_HEADER* findSectionAddress(vector<char>& vecPE, DWORD RVA,i
 }
 
 
+// this functn prints the imported DLL functions from the import descriptor
 static void printImportDLLFunctions(IMAGE_IMPORT_DESCRIPTOR* importDesc, vector<char>& vecPE, int peOffset, IMAGE_NT_HEADERS* imgNTHdr) {
 	
-	IMAGE_SECTION_HEADER* imgSectnHdrofList = findSectionAddress(vecPE, importDesc->OriginalFirstThunk, peOffset, imgNTHdr);
+	IMAGE_SECTION_HEADER* imgSectnHdrofList = findSectionHeaderByRVA(vecPE, importDesc->OriginalFirstThunk, peOffset, imgNTHdr);
 	int DLLFuncListOffset{};
 
 
@@ -67,17 +71,16 @@ static void printImportDLLFunctions(IMAGE_IMPORT_DESCRIPTOR* importDesc, vector<
 			ordinalFunc++;
 		}
 		else {
-			IMAGE_IMPORT_BY_NAME* imgbyName = (IMAGE_IMPORT_BY_NAME*)DLLFunctnThunk->u1.AddressOfData;
-			cout << imgbyName->Name << endl;
-
-			IMAGE_SECTION_HEADER* imgSectnHdrofFuncName = (IMAGE_SECTION_HEADER*)findSectionAddress(vecPE, (DWORD)imgbyName->Name, peOffset, imgNTHdr);
 			int DLLFuncOffset{};
-
+			
+			IMAGE_SECTION_HEADER* imgSectnHdrofFuncName = (IMAGE_SECTION_HEADER*)findSectionHeaderByRVA(vecPE, (DWORD)DLLFunctnThunk ->u1.AddressOfData, peOffset, imgNTHdr);
+			
 			if (imgSectnHdrofFuncName != nullptr) {
-				DLLFuncOffset = imgSectnHdrofFuncName ->PointerToRawData + (imgbyName->Name
+				DLLFuncOffset = imgSectnHdrofFuncName->PointerToRawData + (DLLFunctnThunk->u1.AddressOfData
 					- imgSectnHdrofFuncName ->VirtualAddress);
 			}
-			const char* DLLFuncName = (const char*)(vecPE.data() + DLLFuncOffset);
+			IMAGE_IMPORT_BY_NAME* DLLFuncByName  = (IMAGE_IMPORT_BY_NAME *)(vecPE.data() + DLLFuncOffset);
+			string DLLFuncName(DLLFuncByName->Name);
 			cout << DLLFuncName << endl;
 
 
@@ -95,8 +98,9 @@ static void printImportDLLFunctions(IMAGE_IMPORT_DESCRIPTOR* importDesc, vector<
 }
 
 
+// this functn prints DLL name from the import descriptor
 static void printImportDLLName(IMAGE_IMPORT_DESCRIPTOR* importDesc, vector<char>& vecPE, int peOffset, IMAGE_NT_HEADERS* imgNTHdr) {
-	IMAGE_SECTION_HEADER* imgSectnHdr = findSectionAddress(vecPE, importDesc->Name, peOffset, imgNTHdr);
+	IMAGE_SECTION_HEADER* imgSectnHdr = findSectionHeaderByRVA(vecPE, importDesc->Name, peOffset, imgNTHdr);
 	int DLLNameOffset{};
 
 	if (imgSectnHdr != nullptr) {
@@ -107,6 +111,21 @@ static void printImportDLLName(IMAGE_IMPORT_DESCRIPTOR* importDesc, vector<char>
 	cout << "\nThe DLL Import: " << DLLName << endl;
 	
 
+}
+
+// function to print section names
+static void printSectionNames(vector<char>& vecPE, int peOffset, IMAGE_NT_HEADERS* imgNTHdr) {
+	int NtHeadeOffset = 4 + 20 + imgNTHdr->FileHeader.SizeOfOptionalHeader;
+	int sectionsHdrOffset = peOffset + NtHeadeOffset;
+
+	for(int i =0; i < imgNTHdr->FileHeader.NumberOfSections; i++) {
+		IMAGE_SECTION_HEADER* imgSectnHdr = (IMAGE_SECTION_HEADER*)(vecPE.data() + sectionsHdrOffset + i * sizeof(IMAGE_SECTION_HEADER));
+		cout << "Section Name: " << imgSectnHdr->Name << endl;
+		cout << "Virtual Address: 0x" << hex << imgSectnHdr->VirtualAddress << dec << endl;
+		cout << "Size of Raw Data: " << imgSectnHdr->SizeOfRawData << endl;
+		cout << "Pointer to Raw Data: 0x" << hex << imgSectnHdr->PointerToRawData << dec << endl;
+		cout << "----------------------------------------" << endl;
+	}
 }
 
 
@@ -125,7 +144,6 @@ void static parsePE(vector<char>& vecPE) {
 
 	}
 	int  peOffset = dosHdr->e_lfanew;
-	WORD magic = *(WORD*)(vecPE.data() + peOffset + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER));
 	IMAGE_NT_HEADERS * imgNTHdr = (IMAGE_NT_HEADERS* )(vecPE.data() + peOffset);
 	
 	if (imgNTHdr->Signature != IMAGE_NT_SIGNATURE) {
@@ -139,7 +157,9 @@ void static parsePE(vector<char>& vecPE) {
 	cout << "\n -----------------File Header -------------------\n";
 	cout << "Machine used: 0x" << hex << imgNTHdr->FileHeader.Machine << dec<<endl;
 	cout << "No. of Sections (Section Headers): " << imgNTHdr->FileHeader.NumberOfSections<<endl;
-	cout << "Time of Creation (TimeStamp): " << imgNTHdr->FileHeader.TimeDateStamp<<endl;
+	cout << "--------------------------------Info Of Sections----------------------------------\n";
+	printSectionNames(vecPE, peOffset, imgNTHdr);
+
 	cout << "Type of File: " << imgNTHdr->FileHeader.Characteristics << endl;
 	cout << "---------------------Optional Header-------------------\n";
 	cout << "Architecture used: ";
@@ -153,7 +173,7 @@ void static parsePE(vector<char>& vecPE) {
 
 	// finding the file offset of import table 
 	int importTableFileOffset{};
-	IMAGE_SECTION_HEADER*  impSectionHdr =  findSectionAddress(vecPE, ImgDataDirectory[1].VirtualAddress, peOffset, imgNTHdr);
+	IMAGE_SECTION_HEADER*  impSectionHdr =  findSectionHeaderByRVA(vecPE, ImgDataDirectory[1].VirtualAddress, peOffset, imgNTHdr);
 	
 	if (impSectionHdr != nullptr) {
 		importTableFileOffset = impSectionHdr->PointerToRawData + (ImgDataDirectory[1].VirtualAddress
@@ -172,29 +192,74 @@ void static parsePE(vector<char>& vecPE) {
 		importDesc++;
 
 	}
-
-
-
-	
-
-
 }
 
 
+// File Explorer select a file function
+
+
+
+const char* OpenFileAndGetPath()
+{
+	static char result[MAX_PATH] = { 0 };   // static = safe after return
+	result[0] = '\0';
+
+	HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+	if (FAILED(hr))
+		return "";
+
+	IFileDialog* fileDialog = nullptr;
+
+	hr = CoCreateInstance(
+		CLSID_FileOpenDialog,
+		nullptr,
+		CLSCTX_INPROC_SERVER,
+		IID_PPV_ARGS(&fileDialog)
+	);
+
+	if (SUCCEEDED(hr)) {
+		hr = fileDialog->Show(nullptr);
+		if (SUCCEEDED(hr)) {
+			IShellItem* item = nullptr;
+			if (SUCCEEDED(fileDialog->GetResult(&item))) {
+				PWSTR widePath = nullptr;
+				if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &widePath))) {
+
+					// Convert wide (UTF‑16) → narrow (char)
+					WideCharToMultiByte(
+						CP_UTF8, 0,
+						widePath, -1,
+						result, MAX_PATH,
+						nullptr, nullptr
+					);
+
+					CoTaskMemFree(widePath);
+				}
+				item->Release();
+			}
+		}
+		fileDialog->Release();
+	}
+
+	CoUninitialize();
+	return result;   // empty string if user cancels
+}
 
 
 int main() {
 	 
 	vector<char> vecPE;
-	const char* filePath = "C:\\Users\\smishra\\OneDrive - WatchGuard Technologies Inc\\Documents\\C++ Practice\\Main.exe";
-
+	const char* filePath = OpenFileAndGetPath();
 	openPEFile(vecPE, filePath);
-
 	parsePE(vecPE);
 
 
 	
-	
+	// For reading current .exe file (loaded in RAM by loader)
+
+
+
+
 
 	return 0;
 }
